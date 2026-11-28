@@ -18,6 +18,11 @@
 //    to float64 before threshold comparison).
 //  - t_norm is step/1500 within the trained 150 ms window and clamps at
 //    1499/1500 beyond it (deployment choice; the models never saw more).
+//  - feature_spec v10 (the v12 models): temporal feature 6 is
+//    log1p(CNPs in the trailing 100 ms) instead of log1p(cumulative), and
+//    feature 8 is t_clip = min(step, 1500)/1500 (saturates at 150 ms
+//    regardless of the training window length). Matches
+//    model/core/data_loading/featurize_v10.py stream_features().
 //  - The pensando equilibrium prior is the product of part-1 ratio curves
 //    over registers moved from their defaults, times the QP-matched
 //    control mean, /200 — computed from the RAW register values.
@@ -42,6 +47,7 @@ struct GbtNode {
 
 struct Model {
   std::string type, vendor;
+  std::string feature_spec = "v9";   // "v9" (log_cum/t_norm) or "v10"
   double step_us = 100.0;
   int nstep = 1500;
   double clip_max = 200.0;
@@ -74,6 +80,11 @@ struct Model {
       if (k == "MLCC") { int v; f >> v; want(v == 1, "version"); }
       else if (k == "model") f >> m.type;
       else if (k == "vendor") f >> m.vendor;
+      else if (k == "feature_spec") {
+        f >> m.feature_spec;
+        want(m.feature_spec == "v9" || m.feature_spec == "v10",
+             "feature_spec");
+      }
       else if (k == "step_us") f >> m.step_us;
       else if (k == "nstep") f >> m.nstep;
       else if (k == "clip_max") f >> m.clip_max;
@@ -133,20 +144,24 @@ struct Model {
 // Streaming computation of the 9 temporal features at 100 us steps from
 // 1 us-binned CNP arrivals. Matches train_v8_blackbox.run_features().
 struct FeatureStream {
-  int nstep_window;          // t_norm denominator (1500 = 150 ms)
+  int nstep_window;          // v9: t_norm denominator (1500 = 150 ms)
+  bool v10;                  // feature_spec v10: log_c100ms + t_clip
   int cur_step = 0;
   long long cum = 0;
   double last_ts = -1.0, prev_arrival = -1e18;
   int bin_cnt[100];          // per-us counts within the current step
   int merged = 0;            // arrivals with gap < 4 us, current step
   int ring10[10], ring100[100];
-  long long sum10 = 0, sum100 = 0;
-  int pos10 = 0, pos100 = 0;
+  std::vector<int> ring1000; // trailing 100 ms (v10 feature 6)
+  long long sum10 = 0, sum100 = 0, sum1000 = 0;
+  int pos10 = 0, pos100 = 0, pos1000 = 0;
 
-  explicit FeatureStream(int nstep) : nstep_window(nstep) {
+  explicit FeatureStream(int nstep, bool spec_v10 = false)
+      : nstep_window(nstep), v10(spec_v10) {
     for (auto &v : bin_cnt) v = 0;
     for (auto &v : ring10) v = 0;
     for (auto &v : ring100) v = 0;
+    if (v10) ring1000.assign(1000, 0);
   }
 
   // CNP arrival(s) at absolute time t_us; must be nondecreasing in time.
@@ -197,6 +212,11 @@ struct FeatureStream {
     sum100 += cnt - ring100[pos100];
     ring100[pos100] = cnt;
     pos100 = (pos100 + 1) % 100;
+    if (v10) {
+      sum1000 += cnt - ring1000[pos1000];
+      ring1000[pos1000] = cnt;
+      pos1000 = (pos1000 + 1) % 1000;
+    }
 
     double step_end = (cur_step + 1) * 100.0;
     double since = 50.0;
@@ -210,9 +230,12 @@ struct FeatureStream {
     f[3] = (double)merged;
     f[4] = std::log1p((double)sum10);
     f[5] = std::log1p((double)sum100);
-    f[6] = std::log1p((double)cum);
+    f[6] = v10 ? std::log1p((double)sum1000) : std::log1p((double)cum);
     f[7] = since;
-    f[8] = (double)tstep / nstep_window;
+    // v10 t_clip: min(step, 1500)/1500 — saturates at 150 ms regardless
+    // of window length (featurize_v10 WIN_MS = 150).
+    f[8] = v10 ? (double)std::min(cur_step, 1500) / 1500.0
+               : (double)tstep / nstep_window;
     merged = 0;
     cur_step++;
     if (!pending.empty()) {
@@ -231,7 +254,7 @@ class Runner {
  public:
   Runner(const Model &m, const std::map<std::string, double> &reg_overrides,
          int qps, double cap_gbps)
-      : m_(m), fs_(m.nstep) {
+      : m_(m), fs_(m.nstep, m.feature_spec == "v10") {
     regs_.clear();
     for (const auto &kv : m_.defaults) regs_[kv.first] = kv.second;
     for (const auto &kv : reg_overrides) {
