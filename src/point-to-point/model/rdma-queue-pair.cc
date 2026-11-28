@@ -213,6 +213,7 @@ RdmaRxQueuePair::RdmaRxQueuePair(){
 	m_nackTimer = Time(0);
 	m_milestone_rx = 0;
 	m_lastNACK = 0;
+	m_lastCnpNs = -(int64_t)1e15; // first marked packet always sends a CNP
 }
 
 uint32_t RdmaRxQueuePair::GetHash(void){

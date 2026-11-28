@@ -387,7 +387,12 @@ int RdmaHw::ReceiveUdp(Ptr<Packet> p, CustomHeader &ch){
 		seqh.SetSport(ch.udp.dport);
 		seqh.SetDport(ch.udp.sport);
 		seqh.SetIntHeader(ch.udp.ih);
-		if (ecnbits){
+		// NP CNP pacing (min_time_between_cnps): at most one CNP-flagged
+		// ACK per rx QP per m_cnpTimerUs; 0 = per marked packet.
+		if (ecnbits && (m_cnpTimerUs <= 0.0 ||
+		    Simulator::Now().GetNanoSeconds() - rxQp->m_lastCnpNs >=
+		        (int64_t)(m_cnpTimerUs * 1000.0))){
+			rxQp->m_lastCnpNs = Simulator::Now().GetNanoSeconds();
 			seqh.SetCnp();
 			if (g_cc_trace)
 				fprintf(g_cc_trace, "%lu CNP_SENT node=%u src=%u dst=%u sport=%u seq=%u\n",
@@ -495,10 +500,10 @@ int RdmaHw::ReceiveAck(Ptr<Packet> p, CustomHeader &ch){
 			// ML model (live CNPs; ignored entirely in trace-replay mode)
 			double t_us = (double)(Simulator::Now() - m_mlccT0).GetNanoSeconds() / 1000.0;
 			m_mlccRunner->addCnp(t_us, 1);
-			if (g_cc_trace)
-				fprintf(g_cc_trace, "%lu CNP_RCVD node=%u src=%u dst=%u sport=%u rate_gbps=%.3f alpha=0.000000 target_gbps=0.000 first=0\n",
-					Simulator::Now().GetTimeStep(), m_node->GetId(), CcTraceNodeId(qp->sip.Get()), CcTraceNodeId(qp->dip.Get()), qp->sport,
-					qp->m_rate.GetBitRate() * 1e-9);
+			m_mlccCnpStep++;
+			// NOTE: no per-CNP trace line for CC_MODE 15 — at per-packet
+			// CNP generation it produced GBs of cc_trace (disk-full risk);
+			// the per-step count is carried on the ML_RATE line (cnps=).
 		}
 	}
 
@@ -713,6 +718,9 @@ void RdmaHw::SetMlccApply(bool apply){
 void RdmaHw::SetMlccCap(double cap_gbps){
 	m_mlccCap = cap_gbps;
 }
+void RdmaHw::SetCnpTimer(double us){
+	m_cnpTimerUs = us;
+}
 void RdmaHw::SetMlccTrace(const std::string& path){
 	m_mlccTracePath = path;
 }
@@ -724,12 +732,7 @@ void RdmaHw::MlccTraceCnp(double t_us, int count){
 	if (!m_mlccRunner)
 		return;
 	m_mlccRunner->addCnp(t_us + 0.5, count);
-	if (g_cc_trace && !m_qpMap.empty()){
-		Ptr<RdmaQueuePair> q0 = m_qpMap.begin()->second;
-		fprintf(g_cc_trace, "%lu CNP_RCVD node=%u src=%u dst=%u sport=%u rate_gbps=%.3f alpha=0.000000 target_gbps=0.000 first=0\n",
-			Simulator::Now().GetTimeStep(), m_node->GetId(), CcTraceNodeId(q0->sip.Get()), CcTraceNodeId(q0->dip.Get()), q0->sport,
-			q0->m_rate.GetBitRate() * 1e-9);
-	}
+	m_mlccCnpStep += count;  // per-step count goes on the ML_RATE line
 }
 
 void RdmaHw::MlccAddQp(){
@@ -805,12 +808,14 @@ void RdmaHw::MlccTick(){
 		}
 		if (g_cc_trace){
 			Ptr<RdmaQueuePair> q0 = m_qpMap.begin()->second;
-			fprintf(g_cc_trace, "%lu ML_RATE node=%u src=%u sport=0 qps=%u node_gbps=%.4f per_qp_gbps=%.4f\n",
+			fprintf(g_cc_trace, "%lu ML_RATE node=%u src=%u sport=0 qps=%u node_gbps=%.4f per_qp_gbps=%.4f cnps=%lu\n",
 				Simulator::Now().GetTimeStep(), m_node->GetId(),
 				CcTraceNodeId(q0->sip.Get()), (uint32_t)m_qpMap.size(),
-				node_gbps, bps * 1e-9);
+				node_gbps, bps * 1e-9,
+				(unsigned long)m_mlccCnpStep);
 		}
 	}
+	m_mlccCnpStep = 0;
 	m_mlccTick = Simulator::Schedule(
 		MicroSeconds(m_mlccRunner->model().step_us), &RdmaHw::MlccTick, this);
 }

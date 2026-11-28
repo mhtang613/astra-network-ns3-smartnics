@@ -63,10 +63,15 @@ public:
 	                         // (senders stay at line rate)
 	double m_mlccCap = 0.0;  // >0 = override of the cap feature (Gb/s);
 	                         // 0 = min(link rate, model clip) as usual
+	double m_cnpTimerUs = 0.0; // NP CNP pacing (min_time_between_cnps);
+	                         // applies to CNPs THIS node generates as a
+	                         // receiver, whatever the sender's CC mode
 	std::string m_mlccTracePath; // non-empty = CNP TRACE REPLAY mode: the
 	                         // model is fed the recorded stream (t_us,count
 	                         // rows) and real CNP-flagged ACKs are IGNORED
 	bool m_mlccTraceActive = false;
+	uint64_t m_mlccCnpStep = 0; // CNPs received in the current 100 us
+	                            // step (reported as cnps= on ML_RATE)
 	std::unique_ptr<mlcc::Runner> m_mlccRunner;
 	Time m_mlccT0;       // feature-time origin (first QP of the busy period)
 	EventId m_mlccTick;
@@ -75,6 +80,10 @@ public:
 	void SetMlccApply(bool apply);
 	void SetMlccCap(double cap_gbps);
 	void SetMlccTrace(const std::string& path);
+	// NP-side CNP pacing (hardware min_time_between_cnps): this RECEIVER
+	// sets the CNP flag on at most one ACK per rx QP per timer interval.
+	// 0 (default) = one CNP per marked packet (previous behavior).
+	void SetCnpTimer(double us);
 	void MlccTraceCnp(double t_us, int count);
 	void MlccAddQp();    // start the runner / update its QP count
 	void MlccTick();     // close a 100 us step, apply the model rate

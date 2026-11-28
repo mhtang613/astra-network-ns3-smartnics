@@ -126,6 +126,7 @@ public:
 	Time m_nackTimer;
 	int32_t m_milestone_rx;
 	uint32_t m_lastNACK;
+	int64_t m_lastCnpNs; // NP CNP pacing: last CNP-flagged ACK (ns)
 	EventId QcnTimerEvent; // if destroy this rxQp, remember to cancel this timer
 
 	static TypeId GetTypeId (void);

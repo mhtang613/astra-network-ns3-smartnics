@@ -62,6 +62,9 @@ bool clamp_target_rate = false, l2_back_to_zero = false;
 double error_rate_per_link = 0.0;
 uint32_t has_win = 1;
 uint32_t global_t = 1;
+uint64_t win_bytes = 0;  // WIN_BYTES: >0 overrides the computed BDP as the
+                         // per-QP in-flight window (models e.g. NCCL's
+                         // receiver-slot limit); 0 = BDP as before
 uint32_t mi_thresh = 5;
 bool var_win = false, fast_react = true;
 bool multi_rate = true;
@@ -121,7 +124,12 @@ static const char* const nic_profile_keys[] = {
     // MODEL_CAP <gbps> overrides the cap feature (default min(link, 200));
     // CNP_TRACE_FILE <path> = trace-replay mode: the model is fed the
     // recorded stream and live CNP-flagged ACKs are ignored.
-    "MODEL_FILE", "ML_APPLY", "MODEL_CAP", "CNP_TRACE_FILE"};
+    // CNP_TIMER_US <us> = NP-side CNP pacing (hw min_time_between_cnps):
+    // this node, AS A RECEIVER, CNP-flags at most one ACK per rx QP per
+    // interval; 0 (default) = one CNP per marked packet. Applies with any
+    // CC mode and independently of MODEL_FILE.
+    "MODEL_FILE", "ML_APPLY", "MODEL_CAP", "CNP_TRACE_FILE",
+    "CNP_TIMER_US"};
 
 bool nic_profile_key_ok(const std::string& k) {
   for (const char* const ok : nic_profile_keys)
@@ -516,6 +524,8 @@ bool ReadConf(string network_configuration) {
       conf >> cc_trace_file;
     } else if (key.compare("HAS_WIN") == 0) {
       conf >> has_win;
+    } else if (key.compare("WIN_BYTES") == 0) {
+      conf >> win_bytes;
     } else if (key.compare("GLOBAL_T") == 0) {
       conf >> global_t;
     } else if (key.compare("MI_THRESH") == 0) {
@@ -923,6 +933,7 @@ bool SetupNetwork(void (*qp_finish)(FILE *, Ptr<RdmaQueuePair>)) {
                            UintegerValue(npu(np, "NIC_TOTAL_PAUSE_TIME", nic_total_pause_time)));
       rdmaHw->SetAttribute("RateOnFirstCnp",
                            DoubleValue(npd(np, "RATE_ON_FIRST_CNP", rate_on_first_cnp)));
+      rdmaHw->SetCnpTimer(npd(np, "CNP_TIMER_US", 0.0));
       // ML congestion control (CC_MODE 15): model file + register overrides
       std::string mlcc_model = nps(np, "MODEL_FILE", "");
       if (!mlcc_model.empty()) {
@@ -982,6 +993,15 @@ bool SetupNetwork(void (*qp_finish)(FILE *, Ptr<RdmaQueuePair>)) {
     }
   }
   printf("maxRtt=%lu maxBdp=%lu\n", maxRtt, maxBdp);
+  if (win_bytes > 0) {
+    // override the window every QP gets (entry.h passes maxBdp when
+    // HAS_WIN 1 and GLOBAL_T 1); pairBdp too for GLOBAL_T 0 setups
+    maxBdp = win_bytes;
+    for (auto &i : pairBdp)
+      for (auto &j : i.second)
+        j.second = win_bytes;
+    printf("WIN_BYTES override: per-QP window = %lu B\n", win_bytes);
+  }
 
   //
   // setup switch CC
