@@ -52,6 +52,24 @@ NS_LOG_COMPONENT_DEFINE("QbbNetDevice");
 namespace ns3 {
 
 	uint32_t RdmaEgressQueue::ack_q_idx = 3;
+	uint32_t RdmaEgressQueue::win_per_dst = 0;
+
+	bool RdmaEgressQueue::WinBound(Ptr<RdmaQueuePair> qp){
+		if (!win_per_dst)
+			return qp->IsWinBound();
+		// WIN_PER_DST: one shared window per destination — the bound is
+		// the SUM of on-the-fly bytes over this host's QPs to qp's dip
+		uint64_t w = qp->GetWin();
+		if (w == 0)
+			return false;
+		uint64_t fly = 0;
+		for (uint32_t i = 0; i < m_qpGrp->GetN(); i++){
+			Ptr<RdmaQueuePair> o = m_qpGrp->Get(i);
+			if (o->dip == qp->dip)
+				fly += o->GetOnTheFly();
+		}
+		return fly >= w;
+	}
 	// RdmaEgressQueue
 	TypeId RdmaEgressQueue::GetTypeId (void)
 	{
@@ -110,7 +128,7 @@ namespace ns3 {
 				int tag = qp->GetTag();
 				int t_count = qp->GetInitialSize();
 			}
-			if (!paused[qp->m_pg] && qp->GetBytesLeft() > 0 && !qp->IsWinBound()){
+			if (!paused[qp->m_pg] && qp->GetBytesLeft() > 0 && !WinBound(qp)){
 				if (m_qpGrp->Get(idx)->m_nextAvail.GetTimeStep() > Simulator::Now().GetTimeStep()) //not available now
 					continue;
 				res = idx;

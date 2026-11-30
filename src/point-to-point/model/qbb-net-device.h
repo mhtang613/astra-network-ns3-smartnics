@@ -39,6 +39,10 @@ class RdmaEgressQueue : public Object{
 public:
 	static const uint32_t qCnt = 8;
 	static uint32_t ack_q_idx;
+	static uint32_t win_per_dst; // WIN_PER_DST 1: all QPs of this host to
+	                             // the same destination share ONE window
+	                             // (NCCL: 8 MiB in flight per HOP, however
+	                             // many step-flows overlap); 0 = per-QP
 	int m_qlast;
 	uint32_t m_rrlast;
 	Ptr<DropTailQueuePacket> m_ackQ; // highest priority queue
@@ -53,6 +57,7 @@ public:
 	RdmaEgressQueue();
 	Ptr<Packet> DequeueQindex(int qIndex);
 	int GetNextQindex(bool paused[]);
+	bool WinBound(Ptr<RdmaQueuePair> qp); // per-QP or per-destination window
 	int GetLastQueue();
 	uint32_t GetNBytes(uint32_t qIndex);
 	uint32_t GetFlowCount(void);

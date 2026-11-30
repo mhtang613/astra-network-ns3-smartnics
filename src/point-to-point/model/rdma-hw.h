@@ -66,6 +66,12 @@ public:
 	double m_cnpTimerUs = 0.0; // NP CNP pacing (min_time_between_cnps);
 	                         // applies to CNPs THIS node generates as a
 	                         // receiver, whatever the sender's CC mode
+	bool m_cnpHighPrio = false; // CNP_HIGH_PRIO: this receiver sends CNPs
+	                         // as standalone packets (l3Prot 0xFF) that
+	                         // switches put in the strict-priority queue 0
+	                         // (hardware: separate CNP, DSCP 48, queue 6);
+	                         // ACKs stay unflagged in the data queue.
+	                         // false (default) = legacy CNP flag on ACK.
 	std::string m_mlccTracePath; // non-empty = CNP TRACE REPLAY mode: the
 	                         // model is fed the recorded stream (t_us,count
 	                         // rows) and real CNP-flagged ACKs are IGNORED
@@ -84,6 +90,7 @@ public:
 	// sets the CNP flag on at most one ACK per rx QP per timer interval.
 	// 0 (default) = one CNP per marked packet (previous behavior).
 	void SetCnpTimer(double us);
+	void SetCnpHighPrio(bool v);
 	void MlccTraceCnp(double t_us, int count);
 	void MlccAddQp();    // start the runner / update its QP count
 	void MlccTick();     // close a 100 us step, apply the model rate

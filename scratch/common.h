@@ -78,6 +78,13 @@ int nic_total_pause_time =
     0; // slightly less than finish time without inefficiency in us
 
 uint32_t ack_high_prio = 0;
+uint32_t win_per_dst = 0;   // WIN_PER_DST 1: WIN_BYTES is shared by all of a
+                            // host's QPs to the same destination (8 MiB per
+                            // HOP like NCCL); 0 (default) = per-QP window
+uint32_t cnp_high_prio = 0; // CNP_HIGH_PRIO 1: receivers send standalone CNP
+                            // packets (l3Prot 0xFF -> switch strict-priority
+                            // queue 0) instead of CNP flags on data-queue
+                            // ACKs; 0 (default) = legacy flag-on-ACK
 uint64_t link_down_time = 0;
 uint32_t link_down_A = 0, link_down_B = 0;
 
@@ -129,7 +136,7 @@ static const char* const nic_profile_keys[] = {
     // interval; 0 (default) = one CNP per marked packet. Applies with any
     // CC mode and independently of MODEL_FILE.
     "MODEL_FILE", "ML_APPLY", "MODEL_CAP", "CNP_TRACE_FILE",
-    "CNP_TIMER_US"};
+    "CNP_TIMER_US", "CNP_HIGH_PRIO"};
 
 bool nic_profile_key_ok(const std::string& k) {
   for (const char* const ok : nic_profile_keys)
@@ -548,6 +555,10 @@ bool ReadConf(string network_configuration) {
       rate_bound = v;
     } else if (key.compare("ACK_HIGH_PRIO") == 0) {
       conf >> ack_high_prio;
+    } else if (key.compare("CNP_HIGH_PRIO") == 0) {
+      conf >> cnp_high_prio;
+    } else if (key.compare("WIN_PER_DST") == 0) {
+      conf >> win_per_dst;
     } else if (key.compare("DCTCP_RATE_AI") == 0) {
       conf >> dctcp_rate_ai;
     } else if (key.compare("NIC_TOTAL_PAUSE_TIME") == 0) {
@@ -934,6 +945,7 @@ bool SetupNetwork(void (*qp_finish)(FILE *, Ptr<RdmaQueuePair>)) {
       rdmaHw->SetAttribute("RateOnFirstCnp",
                            DoubleValue(npd(np, "RATE_ON_FIRST_CNP", rate_on_first_cnp)));
       rdmaHw->SetCnpTimer(npd(np, "CNP_TIMER_US", 0.0));
+      rdmaHw->SetCnpHighPrio(npu(np, "CNP_HIGH_PRIO", cnp_high_prio) != 0);
       // ML congestion control (CC_MODE 15): model file + register overrides
       std::string mlcc_model = nps(np, "MODEL_FILE", "");
       if (!mlcc_model.empty()) {
@@ -964,6 +976,7 @@ bool SetupNetwork(void (*qp_finish)(FILE *, Ptr<RdmaQueuePair>)) {
     RdmaEgressQueue::ack_q_idx = 0;
   else
     RdmaEgressQueue::ack_q_idx = 3;
+  RdmaEgressQueue::win_per_dst = win_per_dst;
 
   // setup routing
   CalculateRoutes(n);

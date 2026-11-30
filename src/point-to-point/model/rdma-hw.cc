@@ -393,7 +393,30 @@ int RdmaHw::ReceiveUdp(Ptr<Packet> p, CustomHeader &ch){
 		    Simulator::Now().GetNanoSeconds() - rxQp->m_lastCnpNs >=
 		        (int64_t)(m_cnpTimerUs * 1000.0))){
 			rxQp->m_lastCnpNs = Simulator::Now().GetNanoSeconds();
-			seqh.SetCnp();
+			if (m_cnpHighPrio){
+				// CNP_HIGH_PRIO: standalone CNP packet (l3Prot 0xFF) —
+				// switches put 0xFF in strict-priority queue 0, so the
+				// congestion feedback does not wait behind the data
+				// queue; the ACK below stays unflagged in the data path.
+				CnHeader cn(ch.udp.sport, ch.udp.pg, ecnbits,
+				            rxQp->m_ecn_source.qfb, rxQp->m_ecn_source.total);
+				Ptr<Packet> cnp = Create<Packet>(0);
+				cnp->AddHeader(cn);
+				Ipv4Header chead;
+				chead.SetDestination(Ipv4Address(ch.sip));
+				chead.SetSource(Ipv4Address(ch.dip));
+				chead.SetProtocol(0xFF);
+				chead.SetTtl(64);
+				chead.SetPayloadSize(cnp->GetSize());
+				chead.SetIdentification(rxQp->m_ipid++);
+				cnp->AddHeader(chead);
+				AddHeader(cnp, 0x800);
+				uint32_t cnic = GetNicIdxOfRxQp(rxQp);
+				m_nic[cnic].dev->RdmaEnqueueHighPrioQ(cnp);
+				m_nic[cnic].dev->TriggerTransmit();
+			}else{
+				seqh.SetCnp();
+			}
 			if (g_cc_trace)
 				fprintf(g_cc_trace, "%lu CNP_SENT node=%u src=%u dst=%u sport=%u seq=%u\n",
 					Simulator::Now().GetTimeStep(), m_node->GetId(), CcTraceNodeId(ch.sip), CcTraceNodeId(ch.dip), ch.udp.sport, ch.udp.seq);
@@ -437,8 +460,22 @@ int RdmaHw::ReceiveCnp(Ptr<Packet> p, CustomHeader &ch){
 	uint32_t i;
 	// get qp
 	Ptr<RdmaQueuePair> qp = GetQp(ch.sip, udpport, qIndex);
-	if (!qp)
-		std::cout << "ERROR: QCN NIC cannot find the flow\n";
+	if (!qp){
+		// with CNP_HIGH_PRIO a standalone CNP can arrive after its QP
+		// completed and was deleted — not an error, just stale feedback
+		if (!m_cnpHighPrio)
+			std::cout << "ERROR: QCN NIC cannot find the flow\n";
+		return 0;
+	}
+	// CNP_HIGH_PRIO: standalone CNPs drive the same CC handlers as the
+	// legacy CNP-flagged ACKs (ReceiveAck's cnp block)
+	if (m_cc_mode == 1){ // mlx version
+		cnp_received_mlx(qp);
+	}else if (m_cc_mode == 15 && m_mlccRunner && !m_mlccTraceActive){
+		double t_us = (double)(Simulator::Now() - m_mlccT0).GetNanoSeconds() / 1000.0;
+		m_mlccRunner->addCnp(t_us, 1);
+		m_mlccCnpStep++;
+	}
 	// get nic
 	uint32_t nic_idx = GetNicIdxOfQp(qp);
 	Ptr<QbbNetDevice> dev = m_nic[nic_idx].dev;
@@ -720,6 +757,9 @@ void RdmaHw::SetMlccCap(double cap_gbps){
 }
 void RdmaHw::SetCnpTimer(double us){
 	m_cnpTimerUs = us;
+}
+void RdmaHw::SetCnpHighPrio(bool v){
+	m_cnpHighPrio = v;
 }
 void RdmaHw::SetMlccTrace(const std::string& path){
 	m_mlccTracePath = path;
